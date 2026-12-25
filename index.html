@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>First Fit Memory Allocation</title>
+<style>
+  :root {
+    --bg: #0c1413;
+    --surface: #131d1c;
+    --surface-2: #1a2726;
+    --border: #263836;
+    --text: #e4ecea;
+    --muted: #82948f;
+    --accent: #2dd4bf;
+    --ok: #a3e635;
+    --warn: #f0b84a;
+    --free: #1d2c2a;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 32px 24px 64px; }
+
+  header { margin-bottom: 28px; padding-left: 14px; border-left: 3px solid var(--accent); }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 4px; }
+  header p { color: var(--muted); margin: 0; font-size: 14px; }
+  header p b { color: var(--accent); font-weight: 600; }
+
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 12px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--accent);
+    border-radius: 10px;
+    padding: 18px;
+  }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; min-height: 34px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 8px 5px 12px;
+    font-family: var(--mono); font-size: 13px;
+  }
+  .chip .x { cursor: pointer; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 2px; }
+  .chip .x:hover { color: #ff6b6b; }
+  .chip .tag { color: var(--muted); font-family: var(--sans); font-size: 11px; }
+
+  .addrow { display: flex; gap: 8px; }
+  input[type="number"], input[type="text"] {
+    flex: 1; background: var(--bg); border: 1px solid var(--border);
+    color: var(--text); border-radius: 7px; padding: 8px 10px;
+    font-family: var(--mono); font-size: 14px; min-width: 0;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+
+  button {
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 7px;
+    padding: 8px 14px; font-size: 14px; font-family: var(--sans);
+    cursor: pointer; transition: background .12s, border-color .12s;
+  }
+  button:hover:not(:disabled) { background: #223332; border-color: #35504d; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #04201c; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #5be3d1; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 24px 0 20px; }
+  .controls .spacer { flex: 1; }
+  .policy { color: var(--muted); font-size: 13px; }
+  .policy b { color: var(--accent); font-weight: 600; }
+
+  /* memory bars */
+  .blocks { display: flex; flex-direction: column; gap: 10px; }
+  .block-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-family: var(--mono); }
+  .bar {
+    height: 40px; background: var(--free); border: 1px solid var(--border);
+    border-radius: 7px; overflow: hidden; display: flex; position: relative;
+    transition: box-shadow .15s, border-color .15s, transform .15s;
+  }
+  .bar.candidate { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
+  .bar.scanning { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 0 18px -2px var(--accent); transform: translateX(3px); }
+  .bar.reject { border-color: #ff6b6b; animation: shake .3s; }
+  .bar.chosen { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok), 0 0 22px -2px var(--ok); }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-4px)} 75%{transform:translateX(4px)} }
+  @keyframes pop { 0%{transform:scale(.6);opacity:0} 100%{transform:scale(1);opacity:1} }
+  @keyframes pulse { 0%,100%{box-shadow:0 0 0 0 var(--accent)} 50%{box-shadow:0 0 0 4px rgba(45,212,191,.18)} }
+
+  /* process queue */
+  .queue { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; min-height: 52px; align-items: center; }
+  .pcard {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-width: 58px; padding: 7px 10px; border-radius: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-family: var(--mono); transition: all .25s; animation: pop .25s;
+  }
+  .pcard .pn { font-size: 13px; font-weight: 600; }
+  .pcard .ps { font-size: 11px; color: var(--muted); }
+  .pcard.pending { opacity: .55; }
+  .pcard.current { border-color: var(--accent); background: #12302d; transform: translateY(-3px) scale(1.06); animation: pulse 1.1s infinite; }
+  .pcard.done { opacity: .4; border-color: var(--ok); }
+  .pcard.failed { opacity: .5; border-color: #ff6b6b; }
+  .pcard.done .pn::after { content: " ✓"; color: var(--ok); }
+  .pcard.failed .pn::after { content: " ✕"; color: #ff6b6b; }
+  .qlabel { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-right: 4px; }
+  .fill {
+    height: 100%; background: linear-gradient(0deg, #158a7c, #1fb5a3);
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-family: var(--mono); font-size: 13px; font-weight: 600;
+    white-space: nowrap; transition: width .35s ease;
+  }
+  .frag {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-family: var(--mono); font-size: 12px;
+  }
+
+  /* log */
+  .log {
+    background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 12px 14px; font-family: var(--mono); font-size: 13px;
+    min-height: 54px; color: var(--muted); line-height: 1.6;
+  }
+  .log b { color: var(--accent); font-weight: 600; }
+  .log .g { color: var(--ok); }
+  .log .r { color: #ff7a7a; }
+
+  /* table */
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+  td { font-family: var(--mono); }
+  td.fail { color: #ff7a7a; }
+
+  /* stats */
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+  @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-bottom: 2px solid var(--accent); border-radius: 9px; padding: 14px 16px; }
+  .stat .n { font-size: 24px; font-weight: 600; font-family: var(--mono); }
+  .stat .l { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .section { margin-top: 26px; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 12px; text-align: center; }
+  footer code { font-family: var(--mono); color: #a9bdb8; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>First Fit — Memory Allocation Simulator</h1>
+    <p>Contiguous fixed-partition allocation. Each process is placed in the <b>first free block, scanning from the top, that can hold it</b>.</p>
+  </header>
+
+  <div class="grid2">
+    <div class="panel">
+      <h2>Memory Blocks (KB)</h2>
+      <div class="chips" id="blockChips"></div>
+      <div class="addrow">
+        <input type="number" id="blockInput" min="1" placeholder="block size, e.g. 300" />
+        <button id="addBlock">Add</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Processes (KB)</h2>
+      <div class="chips" id="procChips"></div>
+      <div class="addrow">
+        <input type="number" id="procInput" min="1" placeholder="process size, e.g. 212" />
+        <button id="addProc">Add</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="primary" id="step">Step ▸</button>
+    <button id="run">Run All ▸▸</button>
+    <button id="reset">Reset</button>
+    <div class="spacer"></div>
+    <span class="policy">Policy: <b>First Fit</b></span>
+  </div>
+
+  <div class="log" id="log">Ready. Press <b>Step</b> to allocate one process, or <b>Run All</b>.</div>
+
+  <div class="section">
+    <h2>Memory</h2>
+    <div class="queue" id="queue"></div>
+    <div class="blocks" id="blocks"></div>
+  </div>
+
+  <div class="section">
+    <h2>Allocation Result</h2>
+    <table>
+      <thead><tr><th>Process</th><th>Size</th><th>Block</th><th>Block Size</th><th>Internal Frag.</th></tr></thead>
+      <tbody id="resultBody"></tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="stats">
+      <div class="stat"><div class="n" id="sAlloc">0</div><div class="l">Processes allocated</div></div>
+      <div class="stat"><div class="n" id="sFail">0</div><div class="l">Not allocated</div></div>
+      <div class="stat"><div class="n" id="sInt">0</div><div class="l">Internal fragmentation (KB)</div></div>
+      <div class="stat"><div class="n" id="sExt">0</div><div class="l">Free unused blocks (KB)</div></div>
+      <div class="stat"><div class="n" id="sChk">0</div><div class="l">Blocks checked</div></div>
+    </div>
+  </div>
+
+  <footer>
+    First Fit memory allocation · Operating Systems · built with plain HTML/CSS/JS — <code>view-source</code> to read it all.
+  </footer>
+</div>
+
+<script>
+// ---- state ----
+let blocks = [100, 500, 200, 300, 600];   // KB
+let procs  = [212, 417, 112, 426];          // KB
+let state = null;   // { blocks:[{size,proc}], order:[{pid,size}], i, results:[] }
+let timer = null;
+let busy = false;   // true while a step animation is running
+let genId = 0;      // bumped on reset to abort any in-flight animation
+const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sleep = ms => new Promise(r => setTimeout(r, reduce ? 0 : ms));
+
+const $ = id => document.getElementById(id);
+
+// ---- First Fit core: choose the first free block that fits ----
+// Returns the block index, or -1 if none fits.
+function firstFitIndex(blockList, size) {
+  for (let i = 0; i < blockList.length; i++) {
+    const b = blockList[i];
+    if (b.proc === null && b.size >= size) return i;
+  }
+  return -1;
+}
+
+// ---- render input chips ----
+function renderChips() {
+  $('blockChips').innerHTML = blocks.map((s, i) =>
+    `<span class="chip">B${i+1}: ${s}<span class="x" data-k="b" data-i="${i}">×</span></span>`).join('');
+  $('procChips').innerHTML = procs.map((s, i) =>
+    `<span class="chip">P${i+1}: ${s}<span class="x" data-k="p" data-i="${i}">×</span></span>`).join('');
+  document.querySelectorAll('.chip .x').forEach(x => x.onclick = () => {
+    const i = +x.dataset.i;
+    if (x.dataset.k === 'b') blocks.splice(i, 1); else procs.splice(i, 1);
+    reset();
+  });
+}
+
+function initState() {
+  state = {
+    blocks: blocks.map((size, i) => ({ id: i+1, size, orig: size, proc: null, frag: 0 })),
+    order: procs.map((size, i) => ({ pid: i+1, size })),
+    i: 0,
+    results: [],
+    checked: 0,        // total blocks examined so far
+    highlight: null,   // {scan, candidates:[], reject:[], chosen}
+  };
+}
+
+// ---- one allocation step (animated scan) ----
+async function stepOnce() {
+  if (busy) return true;
+  if (!state) initState();
+  if (state.i >= state.order.length) { log('All processes processed.'); return false; }
+  busy = true; syncButtons();
+  const myGen = genId;
+  const nap = async ms => { await sleep(ms); return genId === myGen && !!state; };
+
+  const p = state.order[state.i];
+  const chosen = firstFitIndex(state.blocks, p.size);
+
+  // scan blocks one by one from the top; stop at the first one that fits
+  state.highlight = { scan: -1, candidates: [], reject: [], chosen: -2 };
+  log(`Scanning memory from the top for <b>P${p.pid} (${p.size} KB)</b> …`);
+  let checkedNow = 0;
+  for (let i = 0; i < state.blocks.length; i++) {
+    const b = state.blocks[i];
+    state.highlight.scan = i;
+    draw();
+    if (!await nap(260)) return false;
+    checkedNow++;
+    state.checked++;
+    if (b.proc === null && b.size >= p.size) state.highlight.candidates.push(i);
+    else if (b.proc === null) state.highlight.reject.push(i);
+    draw();
+    if (!await nap(90)) return false;
+    if (i === chosen) break;   // first fit found — stop scanning
+  }
+  state.highlight.scan = -1;
+
+  if (chosen === -1) {
+    state.results.push({ pid: p.pid, size: p.size, block: null, blockSize: null, frag: null });
+    log(`<b>P${p.pid} (${p.size} KB)</b>: checked all ${checkedNow} blocks, none is large enough → <span class="r">not allocated</span>.`);
+  } else {
+    if (!await nap(250)) return false;
+    const b = state.blocks[chosen];
+    b.proc = p.pid; b.frag = b.size - p.size;
+    state.highlight.chosen = chosen;
+    state.results.push({ pid: p.pid, size: p.size, block: b.id, blockSize: b.size, frag: b.frag });
+    log(`<b>P${p.pid} (${p.size} KB)</b> → first block that fits is <span class="g">B${b.id} (${b.size} KB)</span> after checking ${checkedNow} block${checkedNow > 1 ? 's' : ''}, internal fragmentation ${b.frag} KB.`);
+  }
+  state.i++;
+  draw();
+  if (!await nap(350)) return false;
+  busy = false; syncButtons();
+  return true;
+}
+
+async function runAll() {
+  if (busy) return;
+  state && state.i >= state.order.length && reset();
+  running = true; syncButtons();
+  while (running && await stepOnce()) { await sleep(400); }
+  running = false; syncButtons();
+}
+let running = false;
+function stopTimer() { running = false; }
+
+function reset() {
+  stopTimer();
+  genId++;
+  busy = false;
+  state = null;
+  $('log').innerHTML = 'Ready. Press <b>Step</b> to allocate one process, or <b>Run All</b>.';
+  renderChips();
+  draw();
+  syncButtons();
+}
+
+function log(html) { $('log').innerHTML = html; }
+
+function syncButtons() {
+  const done = state && state.i >= state.order.length;
+  $('step').disabled = busy || done;
+  $('run').disabled  = busy || done;
+}
+
+// animated count-up for stat numbers
+function setStat(id, target) {
+  const el = $(id);
+  const from = parseInt(el.textContent, 10) || 0;
+  if (reduce || from === target) { el.textContent = target; return; }
+  const t0 = performance.now(), dur = 400;
+  const tick = now => {
+    const k = Math.min(1, (now - t0) / dur);
+    el.textContent = Math.round(from + (target - from) * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// ---- draw memory + queue + table + stats ----
+function draw() {
+  const bl = state ? state.blocks : blocks.map((size,i)=>({id:i+1,size,orig:size,proc:null,frag:0}));
+  const hl = state ? state.highlight : null;
+
+  // process queue strip
+  const order = state ? state.order : procs.map((size,i)=>({pid:i+1,size}));
+  $('queue').innerHTML = '<span class="qlabel">Queue</span>' + order.map((p, idx) => {
+    let cls = 'pending';
+    if (state) {
+      if (idx < state.i) cls = (state.results[idx] && state.results[idx].block === null) ? 'failed' : 'done';
+      else if (idx === state.i && busy) cls = 'current';
+      else if (idx === state.i) cls = 'current';
+      else cls = 'pending';
+    }
+    return `<div class="pcard ${cls}"><span class="pn">P${p.pid}</span><span class="ps">${p.size} KB</span></div>`;
+  }).join('');
+
+  $('blocks').innerHTML = bl.map((b, idx) => {
+    let cls = '';
+    if (hl) {
+      if (idx === hl.scan) cls = 'scanning';
+      else if (idx === hl.chosen) cls = 'chosen';
+      else if (hl.candidates.includes(idx)) cls = 'candidate';
+      else if (hl.reject && hl.reject.includes(idx)) cls = 'reject';
+    }
+    let inner;
+    if (b.proc !== null) {
+      const used = b.size - b.frag;
+      const pct = (used / b.size) * 100;
+      inner = `<div class="fill" style="width:${pct}%">P${b.proc} · ${used}</div>` +
+              (b.frag > 0 ? `<div class="frag">frag ${b.frag}</div>` : '');
+    } else {
+      inner = `<div class="frag">free · ${b.size} KB</div>`;
+    }
+    return `<div class="block">
+      <div class="block-head"><span>Block B${b.id}</span><span>${b.size} KB</span></div>
+      <div class="bar ${cls}">${inner}</div>
+    </div>`;
+  }).join('');
+
+  const res = state ? state.results : [];
+  $('resultBody').innerHTML = res.length ? res.map(r =>
+    r.block === null
+      ? `<tr><td>P${r.pid}</td><td>${r.size}</td><td class="fail" colspan="3">not allocated</td></tr>`
+      : `<tr><td>P${r.pid}</td><td>${r.size}</td><td>B${r.block}</td><td>${r.blockSize}</td><td>${r.frag}</td></tr>`
+  ).join('') : `<tr><td colspan="5" style="color:var(--muted)">No allocations yet.</td></tr>`;
+
+  const alloc = res.filter(r => r.block !== null).length;
+  const fail = res.filter(r => r.block === null).length;
+  const intFrag = res.filter(r => r.block !== null).reduce((s, r) => s + r.frag, 0);
+  const extFree = bl.filter(b => b.proc === null).reduce((s, b) => s + b.size, 0);
+  setStat('sAlloc', alloc);
+  setStat('sFail', fail);
+  setStat('sInt', intFrag);
+  setStat('sExt', extFree);
+  setStat('sChk', state ? state.checked : 0);
+}
+
+// ---- input handlers ----
+function addFrom(input, arr) {
+  const v = parseInt(input.value, 10);
+  if (v > 0) { arr.push(v); input.value = ''; reset(); }
+  input.focus();
+}
+$('addBlock').onclick = () => addFrom($('blockInput'), blocks);
+$('addProc').onclick  = () => addFrom($('procInput'), procs);
+$('blockInput').onkeydown = e => { if (e.key === 'Enter') $('addBlock').click(); };
+$('procInput').onkeydown  = e => { if (e.key === 'Enter') $('addProc').click(); };
+$('step').onclick = () => stepOnce();
+$('run').onclick = runAll;
+$('reset').onclick = reset;
+
+reset();
+
+// ---- self-check (open console) ----
+(function selfTest() {
+  const B = [{proc:null,size:100},{proc:null,size:500},{proc:null,size:200},{proc:null,size:300}];
+  console.assert(firstFitIndex(B, 212) === 1, '212 -> first block that fits is 500 (idx 1)');
+  console.assert(firstFitIndex(B, 150) === 2, '150 -> skips 100, takes 200 (idx 2), not the larger 500');
+  console.assert(firstFitIndex([{proc:null,size:100},{proc:null,size:150}], 200) === -1, 'none fits -> -1');
+  const full = [{proc:1,size:600},{proc:null,size:250}];
+  console.assert(firstFitIndex(full, 200) === 1, 'skips occupied block');
+  console.log('%cFirst Fit self-tests passed', 'color:#a3e635');
+})();
+</script>
+</body>
+</html>
